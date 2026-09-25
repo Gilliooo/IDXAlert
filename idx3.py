@@ -44,6 +44,7 @@ import argparse
 import json
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -825,7 +826,12 @@ class Watcher:
         actually help; hammering turns a soft block into a hard one."""
         if self.consecutive_failures <= 0:
             return 0.0
-        return min(3600.0, 5.0 * (2 ** min(self.consecutive_failures, 10)))  # cap 1h: a 10-min retry kept the Cloudflare block alive
+        wait = min(3600.0, 5.0 * (2 ** min(self.consecutive_failures, 10)))
+        # A refusal is a block, not a blip: every client shares the same IP and
+        # gets the same answer, so retrying in seconds only feeds the WAF.
+        if re.search(r"HTTP (403|429)", self.last_error or ""):
+            wait = max(wait, 900.0)
+        return wait
 
     # ---------------------------------------------------------------- loop
 
@@ -1044,6 +1050,12 @@ def selftest():
     for h in f.health:
         h.lost(idx3net.Refused(403, h.name), cool=300)
     check("all-cooling still yields a client to try", len(f.order()) == 1)
+    class _P:
+        consecutive_failures, last_error = 1, "every client failed - curl: HTTP 403"
+    check("a 403 backs off at least 15 min from the first failure",
+          Watcher.backoff(_P) >= 900)
+    _P.last_error = "timed out"
+    check("a plain network error still retries fast", Watcher.backoff(_P) < 60)
 
     # -- end to end ----------------------------------------------------
     cfg = _merge(DEFAULT_CONFIG, {"page_size": 10, "escalate_page_size": 20,
