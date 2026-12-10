@@ -11,58 +11,124 @@ engine appends to it after the alert has gone out, never before.
 import csv
 import json
 import os
+import threading
 from datetime import datetime, timedelta
 
-COLUMNS = ["seen_at", "key", "ticker", "posted", "title", "verdict", "reason",
-           "url"]
+import idx3cat
+
+OLD_COLUMNS = ["seen_at", "key", "ticker", "posted", "title", "verdict",
+               "reason", "url"]
+COLUMNS = OLD_COLUMNS + ["category", "priority", "ownership_status"]
 MAX_ROWS = 20000
+
+# ownership_status: n_a (not an ownership report), pending, extracted, partial,
+# failed, blocked, no_text, no_parser. Blank = an ownership report that was not
+# scheduled for extraction (first-run seed, or extract_ownership off).
+
+# The poll thread appends while the ownership worker rewrites a row's status,
+# and a rewrite that races an append loses the appended row. One lock for every
+# Store (a Store is re-created when data_dir changes) keeps that impossible.
+_LOCK = threading.RLock()
 
 
 class Store:
     def __init__(self, path):
         self.path = path
+        self.migrate()
 
-    def append(self, decisions):
+    def append(self, decisions, extract=False):
         """decisions: (item, matched, reason) triples. Never raises - a full
-        disk must not cost an alert."""
+        disk must not cost an alert. Returns the rows written as dicts, so the
+        caller can queue the ones whose ownership_status is "pending"."""
         if not decisions:
-            return
+            return []
+        out = []
         try:
-            new = not os.path.exists(self.path) or os.path.getsize(self.path) == 0
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
             now = datetime.now().isoformat(" ", "seconds")
-            with open(self.path, "a", newline="", encoding="utf-8") as fh:
-                w = csv.writer(fh)
-                if new:
-                    w.writerow(COLUMNS)
-                for it, matched, reason in decisions:
-                    files = it.get("files") or []
-                    w.writerow([now, it.get("key", ""), it.get("ticker", ""),
-                                it.get("posted", ""), it.get("title", ""),
-                                "alerted" if matched else "rejected", reason,
-                                files[0].get("url", "") if files else ""])
+            for it, matched, reason in decisions:
+                files = it.get("files") or []
+                url = files[0].get("url", "") if files else ""
+                title, ticker = it.get("title", ""), it.get("ticker", "")
+                cat, prio = idx3cat.categorize(title, ticker)
+                if not idx3cat.is_ownership_report(title, url):
+                    status = "n_a"
+                else:
+                    status = "pending" if extract else ""
+                out.append({"seen_at": now, "key": it.get("key", ""),
+                            "ticker": ticker, "posted": it.get("posted", ""),
+                            "title": title,
+                            "verdict": "alerted" if matched else "rejected",
+                            "reason": reason, "url": url, "category": cat,
+                            "priority": prio, "ownership_status": status})
+            with _LOCK:
+                new = (not os.path.exists(self.path)
+                       or os.path.getsize(self.path) == 0)
+                os.makedirs(os.path.dirname(self.path), exist_ok=True)
+                with open(self.path, "a", newline="", encoding="utf-8") as fh:
+                    w = csv.DictWriter(fh, fieldnames=COLUMNS)
+                    if new:
+                        w.writeheader()
+                    w.writerows(out)
+            return out
+        except Exception:
+            return []
+
+    def _rewrite(self, rows):
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=COLUMNS)
+            w.writeheader()
+            w.writerows(rows)
+        os.replace(tmp, self.path)
+
+    def migrate(self):
+        """A file with the old 8-column header is rewritten once with the new
+        header and blank new columns. Must run before the first append: a
+        short header with long rows underneath reads back misaligned."""
+        try:
+            with _LOCK:
+                with open(self.path, newline="", encoding="utf-8") as fh:
+                    header = next(csv.reader(fh), None)
+                if (not header or header == COLUMNS
+                        or any(c not in COLUMNS for c in header)):
+                    return
+                self._rewrite(load(self.path))
         except Exception:
             pass
+
+    def update_status(self, updates):
+        """{key: ownership_status}. Rewrites the file only if a row changes
+        (tmp file + os.replace, like trim). Returns how many rows changed."""
+        try:
+            with _LOCK:
+                rows = load(self.path)
+                n = 0
+                for r in rows:
+                    new = updates.get(r["key"])
+                    if new is not None and r["ownership_status"] != new:
+                        r["ownership_status"] = new
+                        n += 1
+                if n:
+                    self._rewrite(rows)
+                return n
+        except Exception:
+            return 0
 
     def trim(self, max_rows=MAX_ROWS, keep_days=0):
         """Drop rows older than keep_days (0 = keep) and anything beyond the
         newest max_rows. Rewrites the file only when something goes."""
         try:
-            rows = load(self.path)
-            kept = rows
-            if keep_days:
-                cutoff = (datetime.now() - timedelta(days=keep_days)
-                          ).isoformat(" ", "seconds")
-                kept = [r for r in kept if r["seen_at"] >= cutoff]
-            kept = kept[-max_rows:]
-            if len(kept) == len(rows):
-                return
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", newline="", encoding="utf-8") as fh:
-                w = csv.DictWriter(fh, fieldnames=COLUMNS)
-                w.writeheader()
-                w.writerows(kept)
-            os.replace(tmp, self.path)
+            with _LOCK:
+                rows = load(self.path)
+                kept = rows
+                if keep_days:
+                    cutoff = (datetime.now() - timedelta(days=keep_days)
+                              ).isoformat(" ", "seconds")
+                    kept = [r for r in kept if r["seen_at"] >= cutoff]
+                kept = kept[-max_rows:]
+                if len(kept) == len(rows):
+                    return
+                self._rewrite(kept)
         except Exception:
             pass
 

@@ -11,6 +11,11 @@ disclosures.csv
 disclosures.csv.tmp
 opened.json
 opened.json.tmp
+heartbeat.csv
+ownership.csv
+own_queue.json
+own_queue.json.tmp
+pdf/
 
 # Build output
 build/

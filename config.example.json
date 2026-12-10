@@ -83,5 +83,10 @@
   "latency_budget_seconds": 60.0,
   "log_routine_checks": false,
   "log_summary_minutes": 30,
-  "log_retention_days": 0
+  "log_retention_days": 0,
+  "_comment_research": "Research feed. extract_ownership reads each Laporan Kepemilikan PDF into ownership.csv on its own worker thread, after the alert (one plain urllib request per PDF, pdf_rate_seconds apart, at most pdf_daily_cap a day; a 403/429 pauses downloads 30 min). OFF by default: IDX refused that request (HTTP 403, 2026-12-10), and refused requests share the alert feed's IP. heartbeat_minutes spaces the rows in heartbeat.csv; 0 switches it off.",
+  "extract_ownership": false,
+  "pdf_rate_seconds": 5,
+  "pdf_daily_cap": 200,
+  "heartbeat_minutes": 60
 }

@@ -23,5 +23,13 @@ python test_dash.py
 echo.
 python test_dashwindow.py
 echo.
+python test_cat.py
+echo.
+python test_store.py
+echo.
+python test_heartbeat.py
+echo.
+python test_own.py
+echo.
 python test_portable.py
 pause

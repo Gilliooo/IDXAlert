@@ -307,6 +307,10 @@ python test_selfheal.py      backoff, rebuild, wake-from-sleep, watchdog, stale 
 python test_position.py      popup corner arithmetic
 python test_dash.py          disclosures.csv, reasons, filters, sorting
 python test_dashwindow.py    the dashboard built against a fake toolkit
+python test_cat.py           category + priority rules, first rule wins
+python test_store.py         disclosures.csv schema, migration, status rewrites
+python test_heartbeat.py     heartbeat.csv rows and spacing, fake clock
+python test_own.py           ownership extraction: queue, rate limit, blocks, chain
 ```
 
 or `test_all.bat`.
@@ -333,6 +337,29 @@ whole chain with real filing titles and asserts on what reaches the dispatcher.
 
 
 
+# Research feed
+
+Three files in the data folder for downstream analysis (config keys
+`extract_ownership`, `pdf_rate_seconds`, `pdf_daily_cap`, `heartbeat_minutes`):
+
+- `disclosures.csv` gains `category`, `priority` and `ownership_status`.
+  Category is a pure function of title and ticker (`idx3cat.RULES`, first
+  match wins). An old 8-column file is migrated once at startup.
+- `ownership.csv`: one row per Laporan Kepemilikan report (each KSEI form
+  names one holder), written by a worker thread after the alert. The form's
+  transaction lines are summarised: count, total shares, VWAP price, first and
+  last date, repo flag, controller status. One plain `urllib` request per PDF,
+  never a second client. A 403/429 marks the report `blocked`, pauses all PDF
+  downloads for 30 minutes, retries once, then stops. Needs `pypdf`; without it
+  reports are marked `no_parser`. The parser is tested against 20 real forms
+  in `tests/fixtures/lk/`. **Off by default** (`extract_ownership: false`):
+  IDX answered the plain download with HTTP 403 on 2026-12-10, and every
+  refused request comes from the same IP as the alert feed.
+- `heartbeat.csv`: `start`, hourly `tick`, `pause`/`resume`, `error`, `stop`.
+  No `tick` for more than 75 minutes means the app was not running.
+
+---
+
 # Project layout
 
 | | |
@@ -346,6 +373,9 @@ whole chain with real filing titles and asserts on what reaches the dispatcher.
 | `idx3options.py` | settings window; the mapping half is pure and testable |
 | `idx3dash.py` | dashboard data: disclosures.csv, filters, sorting, status rows (no Tk) |
 | `idx3dashwindow.py` | the dashboard window |
+| `idx3cat.py` | category + priority from a title; pure rule table |
+| `idx3own.py` | ownership-report worker: PDF fetch, queue, `ownership.csv` |
+| `idx3hb.py` | `heartbeat.csv`: proof the app was running |
 | `idx3startup.py` | run-at-login via the per-user Run key |
 | `config.example.json` | copy to `config.json`, or let the app write its own |
 

@@ -52,8 +52,10 @@ import time
 from datetime import datetime, time as dtime
 
 import idx3dash
+import idx3hb
 import idx3lat
 import idx3net
+import idx3own
 import idx3sched
 
 # The single place the version lives. Every window title, tray tooltip, About
@@ -159,6 +161,21 @@ DEFAULT_CONFIG = {
     "log_routine_checks": False,
     "log_summary_minutes": 30,
     "log_retention_days": 0,
+
+    "_comment_research": "Research feed. extract_ownership reads each Laporan "
+                         "Kepemilikan PDF into ownership.csv on its own worker "
+                         "thread, after the alert (one plain urllib request per "
+                         "PDF, pdf_rate_seconds apart, at most pdf_daily_cap a "
+                         "day; a 403/429 pauses downloads 30 min). OFF by "
+                         "default: IDX refused that request (HTTP 403, "
+                         "2026-12-10), and refused requests share the alert "
+                         "feed's IP. "
+                         "heartbeat_minutes spaces the rows in heartbeat.csv; "
+                         "0 switches it off.",
+    "extract_ownership": False,
+    "pdf_rate_seconds": 5,
+    "pdf_daily_cap": 200,
+    "heartbeat_minutes": 60,
 }
 
 
@@ -539,6 +556,7 @@ class Dispatcher:
         self.late_visible = 0
         self.worst = 0.0
         self._recent = {}
+        self.idle = None        # called every IDLE_SECONDS with nothing queued
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
@@ -560,10 +578,19 @@ class Dispatcher:
         self._recent[sig] = now
         return False
 
+    IDLE_SECONDS = 5.0
+
     def _run(self):
         while True:
             try:
-                items, ctx, detected_at = self.q.get()
+                items, ctx, detected_at = self.q.get(timeout=self.IDLE_SECONDS)
+            except queue.Empty:
+                if self.idle is not None:
+                    try:
+                        self.idle()
+                    except Exception as exc:
+                        log("dispatcher idle hook error: %s" % exc)
+                continue
             except Exception:
                 continue
             try:
@@ -632,6 +659,18 @@ class Watcher:
         self.dispatcher = Dispatcher(
             self.recorder, float(cfg.get("latency_budget_seconds", 60.0)),
             cfg_provider=lambda: self.cfg)
+        # research feed: heartbeat.csv (written on the dispatcher thread) and
+        # the ownership-report worker (its own thread, started by run())
+        self.new_items = 0
+        self.newest_posted = ""
+        self.heartbeat = idx3hb.Heartbeat(
+            lambda: os.path.join(DATA_DIR, "heartbeat.csv"), self, VERSION,
+            lambda: self.cfg.get("heartbeat_minutes", 60))
+        self.dispatcher.idle = self.heartbeat.check
+        self.ownership = idx3own.Worker(
+            lambda: DATA_DIR, lambda: self.cfg,
+            lambda key, st: self.disclosures.update_status({key: st}),
+            lambda: idx3dash.load(self.disclosures.path), log=log)
         self.stop = threading.Event()
         # "Check now" and "Quit" must both cut a 22-second sleep short.
         # threading has no wait-on-any-of, and a watcher thread per sleep would
@@ -661,6 +700,8 @@ class Watcher:
     def request_stop(self):
         self.stop.set()
         self._interrupt.set()
+        self.ownership.stop()
+        self.heartbeat.stop()       # synchronous: the tray exits right after
 
     def request_check(self):
         """Poll on the next tick of the loop rather than from the caller's
@@ -724,6 +765,7 @@ class Watcher:
         self.dispatcher.submit(hits, ctx)
 
         self.prev_poll_at = detected_at
+        self.newest_posted = max(i.get("posted") or "" for i in items)
 
         self._remember(fresh)
         self._log_decisions(fresh)
@@ -745,8 +787,12 @@ class Watcher:
 
     def _log_decisions(self, items):
         """Dashboard rows. Runs after the alert is already out the door."""
-        self.disclosures.append([(i,) + filter_reason(i, self.cfg)
-                                 for i in items])
+        rows = self.disclosures.append(
+            [(i,) + filter_reason(i, self.cfg) for i in items],
+            extract=bool(self.cfg.get("extract_ownership", False)))
+        for r in rows:
+            if r["ownership_status"] == "pending":
+                self.ownership.enqueue(r)
         self._since_trim += len(items)
         if self._since_trim >= 2000:
             self._since_trim = 0
@@ -754,6 +800,7 @@ class Watcher:
                                   int(self.cfg.get("log_retention_days", 0) or 0))
 
     def _remember(self, fresh):
+        self.new_items += len(fresh)
         for i in fresh:
             if i["key"] not in self.known:
                 self.known.add(i["key"])
@@ -921,6 +968,8 @@ class Watcher:
             % (p.requests_per_hour(),
                ", ".join(h.name for h in self.fetcher.health)))
         log("  data: %s" % DATA_DIR)
+        self.ownership.start()
+        self.heartbeat.start()
 
         while not self.stop.is_set():
             due, kind = p.next_event(self.idx_now())
@@ -998,6 +1047,7 @@ class Watcher:
             self._last_tick = time.time()
             self._heartbeat()
 
+        self.heartbeat.stop()
         self.fetcher.close()
 
     def _heartbeat(self):
