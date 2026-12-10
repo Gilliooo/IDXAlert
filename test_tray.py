@@ -30,6 +30,7 @@ def install_fake_pystray():
         def __init__(self, text, action=None, default=False):
             self.text = text
             self.action = action
+            self.default = default
 
     class Icon:
         def __init__(self, name, image=None, title=None, menu=None):
@@ -75,7 +76,9 @@ def main():
           and len(icon.menu.items) > 8, len(icon.menu.items))
     labels = [i.text for i in icon.menu.items
               if hasattr(i, "text") and isinstance(i.text, str)]
-    for wanted in ("Check now", "Status", "Verify feed", "Options...", "Quit"):
+    default = [i.text for i in icon.menu.items if getattr(i, "default", False)]
+    check("double-click opens the Dashboard", default == ["Dashboard"], default)
+    for wanted in ("Dashboard", "Check now", "Status", "Verify feed", "Options...", "Quit"):
         check("menu has %r" % wanted, wanted in labels, labels)
 
     # --- the engine seam ------------------------------------------------
@@ -165,6 +168,34 @@ def main():
     check("Status reports engine stats", icon.notifications
           and "our-lag" in icon.notifications[-1][1],
           icon.notifications[-1] if icon.notifications else None)
+
+    # --- the engine thread must not die silently ---------------------------
+    import threading
+
+    class _Crashy:
+        cfg = {}
+        paused = False
+        last_error = None
+        feed_age_minutes = None
+        last_poll_at = None
+
+        def __init__(self):
+            self.runs = 0
+            self.stop = threading.Event()
+
+        def run(self):
+            self.runs += 1
+            if self.runs < 3:
+                raise RuntimeError("boom %d" % self.runs)
+            self.stop.set()
+
+    crashy = _Crashy()
+    saved_watcher, saved_delay = idx3tray.state["watcher"], idx3tray.RESTART_DELAY
+    idx3tray.state["watcher"], idx3tray.RESTART_DELAY = crashy, 0
+    idx3tray.engine(icon)
+    idx3tray.state["watcher"], idx3tray.RESTART_DELAY = saved_watcher, saved_delay
+    check("a crashed engine is restarted until it stops cleanly",
+          crashy.runs == 3, crashy.runs)
 
     # --- quit must not leave a popup behind -------------------------------
     check("quit closes any live popup", hasattr(idx3popup, "close_live"))

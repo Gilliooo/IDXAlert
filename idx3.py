@@ -41,16 +41,21 @@ config, separate seen.json. Do not point the two at the same data_dir.
 """
 
 import argparse
+import html
 import json
 import os
 import queue
+import re
 import sys
 import threading
 import time
 from datetime import datetime, time as dtime
 
+import idx3dash
+import idx3hb
 import idx3lat
 import idx3net
+import idx3own
 import idx3sched
 
 # The single place the version lives. Every window title, tray tooltip, About
@@ -58,7 +63,7 @@ import idx3sched
 # the registry Run key, the mutex names) deliberately do NOT carry the version:
 # bumping them would orphan an existing autostart entry and let a second copy
 # run alongside the first.
-VERSION = "3.3"
+VERSION = "3.4"
 APP = "IDXAlert " + VERSION
 
 if getattr(sys, "frozen", False):
@@ -112,6 +117,10 @@ DEFAULT_CONFIG = {
                           "(pagination, sort, a filter) and alerts are silently "
                           "stale. Warn rather than fail quietly. 0 disables.",
     "stale_feed_warn_minutes": 90,
+    # IDX publishes nothing overnight or at weekends, so an old newest item is
+    # only a warning while the market is open.
+    "stale_feed_hours": {"start": "09:00", "end": "16:30",
+                         "days": [0, 1, 2, 3, 4]},
 
     "_comment_clients": "Tried in health order, fastest first. A 403 cools that "
                         "client and falls through to the next one within the "
@@ -140,7 +149,8 @@ DEFAULT_CONFIG = {
                          "Telegram and email are optional side channels and go "
                          "out on the dispatcher thread, never the poll thread.",
     "channels": {
-        "popup": {"enabled": True, "duration_seconds": 0, "max_visible": 3},
+        "popup": {"enabled": True, "duration_seconds": 0, "max_visible": 3,
+                  "position": "bottom-right"},
         "telegram": {"enabled": False, "bot_token": "", "chat_id": ""},
         "email": {"enabled": False, "smtp_host": "smtp.gmail.com",
                   "smtp_port": 587, "username": "", "password": "", "to": []},
@@ -151,6 +161,21 @@ DEFAULT_CONFIG = {
     "log_routine_checks": False,
     "log_summary_minutes": 30,
     "log_retention_days": 0,
+
+    "_comment_research": "Research feed. extract_ownership reads each Laporan "
+                         "Kepemilikan PDF into ownership.csv on its own worker "
+                         "thread, after the alert (one plain urllib request per "
+                         "PDF, pdf_rate_seconds apart, at most pdf_daily_cap a "
+                         "day; a 403/429 pauses downloads 30 min). OFF by "
+                         "default: IDX refused that request (HTTP 403, "
+                         "2026-12-10), and refused requests share the alert "
+                         "feed's IP. "
+                         "heartbeat_minutes spaces the rows in heartbeat.csv; "
+                         "0 switches it off.",
+    "extract_ownership": False,
+    "pdf_rate_seconds": 5,
+    "pdf_daily_cap": 200,
+    "heartbeat_minutes": 60,
 }
 
 
@@ -187,6 +212,10 @@ def resolve_data_dir(raw):
             pass
         return path
     return HERE
+
+
+def disclosures_path():
+    return os.path.join(DATA_DIR, "disclosures.csv")
 
 
 def _apply_data_dir(cfg):
@@ -313,31 +342,41 @@ def parse(payload):
                 {"name": a.get("OriginalFilename") or a.get("PDFFilename"),
                  "url": a.get("FullSavePath")}
                 for a in (reply.get("attachments") or [])
-                if a.get("FullSavePath")
+                # untrusted feed data: only https links reach webbrowser.open
+                if str(a.get("FullSavePath") or "").lower().startswith("https://")
             ],
         })
     return items
 
 
-def matches(item, cfg):
+def filter_reason(item, cfg):
+    """(matched, why). The why is what the dashboard shows next to each row."""
     watch = [t.upper() for t in cfg.get("watchlist") or []]
-    if watch and item["ticker"].upper() not in watch:
-        return False
+    tick = item["ticker"].upper()
+    if watch and tick not in watch:
+        return False, "not in watchlist"
     hay = (item["title"] + " " + item["ticker"]).lower()
     include = [k.lower() for k in cfg.get("keywords") or []]
-    if include and not any(k in hay for k in include):
-        return False
+    hit = next((k for k in include if k in hay), None)
+    if include and hit is None:
+        return False, "no keyword match"
     for k in cfg.get("exclude_keywords") or []:
         if k and k.lower() in hay:
-            return False
-    return True
+            return False, "excluded:%s" % k.lower()
+    if watch:
+        return True, "watchlist:%s" % tick
+    return True, ("keyword:%s" % hit) if hit else "all"
 
 
-def in_active_hours(cfg):
-    win = cfg.get("active_hours")
+def matches(item, cfg):
+    return filter_reason(item, cfg)[0]
+
+
+def in_active_hours(cfg, key="active_hours", now=None):
+    win = cfg.get(key)
     if not win:
         return True
-    now = datetime.now()
+    now = now or datetime.now()
     if now.weekday() not in win.get("days", [0, 1, 2, 3, 4, 5, 6]):
         return False
     try:
@@ -362,11 +401,13 @@ def fmt_text(item):
 
 
 def fmt_html(item):
-    files = "".join('<li><a href="%s">%s</a></li>' % (f.get("url"), f.get("name"))
+    esc = lambda v: html.escape(str(v if v is not None else ""))
+    files = "".join('<li><a href="%s">%s</a></li>'
+                    % (esc(f.get("url")), esc(f.get("name")))
                     for f in (item.get("files") or []))
     return ("<p><b>%s</b> &middot; %s<br>%s</p><ul>%s</ul>"
-            % (item.get("ticker") or "IDX", item.get("posted", ""),
-               item.get("title", ""), files))
+            % (esc(item.get("ticker") or "IDX"), esc(item.get("posted", "")),
+               esc(item.get("title", "")), files))
 
 
 def send_telegram(conf, items):
@@ -515,6 +556,7 @@ class Dispatcher:
         self.late_visible = 0
         self.worst = 0.0
         self._recent = {}
+        self.idle = None        # called every IDLE_SECONDS with nothing queued
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
@@ -536,10 +578,19 @@ class Dispatcher:
         self._recent[sig] = now
         return False
 
+    IDLE_SECONDS = 5.0
+
     def _run(self):
         while True:
             try:
-                items, ctx, detected_at = self.q.get()
+                items, ctx, detected_at = self.q.get(timeout=self.IDLE_SECONDS)
+            except queue.Empty:
+                if self.idle is not None:
+                    try:
+                        self.idle()
+                    except Exception as exc:
+                        log("dispatcher idle hook error: %s" % exc)
+                continue
             except Exception:
                 continue
             try:
@@ -601,9 +652,25 @@ class Watcher:
             log=log, prefer=prefer, allow=cfg.get("clients"))
         self.planner = idx3sched.Planner(cfg.get("poll"))
         self.recorder = idx3lat.Recorder(LATENCY_PATH)
+        self.disclosures = idx3dash.Store(disclosures_path())
+        self.disclosures.trim(idx3dash.MAX_ROWS,
+                              int(cfg.get("log_retention_days", 0) or 0))
+        self._since_trim = 0
         self.dispatcher = Dispatcher(
             self.recorder, float(cfg.get("latency_budget_seconds", 60.0)),
             cfg_provider=lambda: self.cfg)
+        # research feed: heartbeat.csv (written on the dispatcher thread) and
+        # the ownership-report worker (its own thread, started by run())
+        self.new_items = 0
+        self.newest_posted = ""
+        self.heartbeat = idx3hb.Heartbeat(
+            lambda: os.path.join(DATA_DIR, "heartbeat.csv"), self, VERSION,
+            lambda: self.cfg.get("heartbeat_minutes", 60))
+        self.dispatcher.idle = self.heartbeat.check
+        self.ownership = idx3own.Worker(
+            lambda: DATA_DIR, lambda: self.cfg,
+            lambda key, st: self.disclosures.update_status({key: st}),
+            lambda: idx3dash.load(self.disclosures.path), log=log)
         self.stop = threading.Event()
         # "Check now" and "Quit" must both cut a 22-second sleep short.
         # threading has no wait-on-any-of, and a watcher thread per sleep would
@@ -617,6 +684,7 @@ class Watcher:
         self.polls = 0
         self.failures = 0
         self.consecutive_failures = 0
+        self.retry_at = 0.0
         self._last_state_write = 0.0
         self._last_summary = time.time()
         self._summary_polls = 0
@@ -626,10 +694,14 @@ class Watcher:
         self.prev_poll_at = None
         self._stale_warned = 0.0
         self.feed_age_minutes = None
+        self._started = self._last_tick = time.time()
+        self._last_reset = 0.0
 
     def request_stop(self):
         self.stop.set()
         self._interrupt.set()
+        self.ownership.stop()
+        self.heartbeat.stop()       # synchronous: the tray exits right after
 
     def request_check(self):
         """Poll on the next tick of the loop rather than from the caller's
@@ -670,6 +742,9 @@ class Watcher:
         if seed_only:
             self.prev_poll_at = detected_at
             self._remember(fresh)
+            # visible in the dashboard under "Show everything", never alerted
+            self.disclosures.append([(i, False, "seeded on first run")
+                                     for i in fresh])
             save_state(self.seen, self.fetcher.last_client, self.stats())
             return len(fresh), 0
 
@@ -690,8 +765,10 @@ class Watcher:
         self.dispatcher.submit(hits, ctx)
 
         self.prev_poll_at = detected_at
+        self.newest_posted = max(i.get("posted") or "" for i in items)
 
         self._remember(fresh)
+        self._log_decisions(fresh)
         if fresh:
             save_state(self.seen, self.fetcher.last_client, self.stats())
             self._last_state_write = time.time()
@@ -708,7 +785,22 @@ class Watcher:
 
         return len(fresh), len(hits)
 
+    def _log_decisions(self, items):
+        """Dashboard rows. Runs after the alert is already out the door."""
+        rows = self.disclosures.append(
+            [(i,) + filter_reason(i, self.cfg) for i in items],
+            extract=bool(self.cfg.get("extract_ownership", False)))
+        for r in rows:
+            if r["ownership_status"] == "pending":
+                self.ownership.enqueue(r)
+        self._since_trim += len(items)
+        if self._since_trim >= 2000:
+            self._since_trim = 0
+            self.disclosures.trim(idx3dash.MAX_ROWS,
+                                  int(self.cfg.get("log_retention_days", 0) or 0))
+
     def _remember(self, fresh):
+        self.new_items += len(fresh)
         for i in fresh:
             if i["key"] not in self.known:
                 self.known.add(i["key"])
@@ -736,6 +828,7 @@ class Watcher:
                 self.dispatcher.submit([i for i in extra if matches(i, self.cfg)],
                                        ctx)
                 self._remember(extra)
+                self._log_decisions(extra)
                 save_state(self.seen, self.fetcher.last_client, self.stats())
         except Exception as exc:
             log("backfill failed: %s" % str(exc)[:140])
@@ -756,6 +849,9 @@ class Watcher:
         """
         limit = float(self.cfg.get("stale_feed_warn_minutes", 90) or 0)
         if not limit or not items:
+            return
+        if not in_active_hours(self.cfg, "stale_feed_hours"):
+            self.feed_age_minutes = None
             return
         newest = max((i.get("posted") or "") for i in items)
         stamp = idx3lat._parse(newest)
@@ -821,11 +917,42 @@ class Watcher:
         }
 
     def backoff(self):
-        """Everything is being refused. Slowing down is the only move that can
-        actually help; hammering turns a soft block into a hard one."""
-        if self.consecutive_failures <= 0:
+        """Wait before the next try. A refusal (403/429) is a block: every
+        client shares one IP, so retrying in seconds only feeds the WAF. An
+        outage (DNS, timeout, 5xx) clears the moment the network is back, so
+        it must never wait long."""
+        n = self.consecutive_failures
+        if n <= 0:
             return 0.0
-        return min(3600.0, 5.0 * (2 ** min(self.consecutive_failures, 10)))  # cap 1h: a 10-min retry kept the Cloudflare block alive
+        if re.search(r"HTTP (403|429)", self.last_error or ""):
+            return min(600.0, 150.0 * 2 ** (n - 1))
+        return min(60.0, 10.0 * 2 ** (n - 1))
+
+    def heal(self):
+        """Drop every socket and cooldown so recovery never depends on a
+        restart: immediately after a block, every 3rd failure of an outage."""
+        n = self.consecutive_failures
+        if re.search(r"HTTP (403|429)", self.last_error or "") or n % 3 == 0:
+            self.rebuild("%d failure(s)" % n)
+
+    def rebuild(self, why, now=None):
+        self.fetcher.reset()
+        self._last_reset = time.time() if now is None else now
+        log("clients rebuilt: %s" % why)
+
+    def woke_up(self, now):
+        """True when far more wall-clock time passed since the last loop turn
+        than any sleep in the loop can explain: the PC slept or hibernated and
+        every socket is dead."""
+        gap = now - self._last_tick
+        self._last_tick = now
+        return gap > max(60.0, 3 * self.planner.base)
+
+    def stalled(self, now):
+        """No successful poll for 10x baseline (min 10 min) with nothing
+        pausing us. A safety net for failures nobody anticipated."""
+        since = max(self.last_poll_at or 0.0, self._last_reset, self._started)
+        return now - since > max(600.0, 10 * self.planner.base)
 
     # ---------------------------------------------------------------- loop
 
@@ -841,6 +968,8 @@ class Watcher:
             % (p.requests_per_hour(),
                ", ".join(h.name for h in self.fetcher.health)))
         log("  data: %s" % DATA_DIR)
+        self.ownership.start()
+        self.heartbeat.start()
 
         while not self.stop.is_set():
             due, kind = p.next_event(self.idx_now())
@@ -871,11 +1000,23 @@ class Watcher:
                 if self.recorder.path != LATENCY_PATH:
                     log("latency log moved to %s" % LATENCY_PATH)
                     self.recorder = idx3lat.Recorder(LATENCY_PATH)
+                if self.disclosures.path != disclosures_path():
+                    self.disclosures = idx3dash.Store(disclosures_path())
             except Exception:
                 pass
 
             if self.paused or not in_active_hours(self.cfg):
+                self._last_tick = time.time()
                 continue
+
+            now = time.time()
+            if self.woke_up(now):
+                self.rebuild("woke from sleep")
+                kind = idx3sched.BASELINE
+            elif self.stalled(now):
+                self.rebuild("no successful poll for %d min"
+                             % ((now - max(self.last_poll_at or 0.0,
+                                           self._started)) / 60))
 
             try:
                 fresh, hits = self.poll(phase=kind)
@@ -884,6 +1025,7 @@ class Watcher:
                 self.consecutive_failures = 0
                 self.last_poll_at = time.time()
                 self.last_error = None
+                self.retry_at = 0.0
                 if self.cfg.get("log_routine_checks"):
                     log("%s tick: %d new, %d matched, %.0fms via %s"
                         % (kind, fresh, hits, (self.fetcher.last_ms or 0) * 1000,
@@ -893,15 +1035,19 @@ class Watcher:
                 self.consecutive_failures += 1
                 self.last_error = str(exc)[:200]
                 log("ERROR: %s" % str(exc)[:400])
+                self.heal()
                 wait = self.backoff()
+                self.retry_at = time.time() + wait
                 if wait:
                     log("backing off %.0fs after %d consecutive failures"
                         % (wait, self.consecutive_failures))
                     if self.stop.wait(wait):
                         break
 
+            self._last_tick = time.time()
             self._heartbeat()
 
+        self.heartbeat.stop()
         self.fetcher.close()
 
     def _heartbeat(self):
@@ -1044,6 +1190,12 @@ def selftest():
     for h in f.health:
         h.lost(idx3net.Refused(403, h.name), cool=300)
     check("all-cooling still yields a client to try", len(f.order()) == 1)
+    class _P:
+        consecutive_failures, last_error = 1, "every client failed - curl: HTTP 403"
+    check("a 403 backs off 150s from the first failure (never faster)",
+          Watcher.backoff(_P) == 150)
+    _P.last_error = "timed out"
+    check("a plain network error still retries fast", Watcher.backoff(_P) <= 10)
 
     # -- end to end ----------------------------------------------------
     cfg = _merge(DEFAULT_CONFIG, {"page_size": 10, "escalate_page_size": 20,
@@ -1062,6 +1214,11 @@ def selftest():
     fresh, hits = w.poll(seed_only=True)
     check("seeding records everything", fresh == 10, fresh)
     check("seeding alerts on nothing", w.dispatcher.sent == 0)
+    seeded = idx3dash.load(disclosures_path())
+    check("seeded items show in the dashboard log as rejected, with the reason",
+          len(seeded) == 10 and all(r["verdict"] == "rejected"
+                                    and r["reason"] == "seeded on first run"
+                                    for r in seeded), seeded[:1])
 
     served["payloads"] = [_fake_payload(10, start=100)]
     fresh, hits = w.poll()
@@ -1087,6 +1244,10 @@ def selftest():
     check("dispatcher delivered every alert", w.dispatcher.sent >= 14,
           w.dispatcher.sent)
     check("latency rows were written", os.path.exists(LATENCY_PATH))
+    drows = idx3dash.load(disclosures_path())
+    check("every fresh disclosure lands in the dashboard log",
+          len(drows) >= 1 and all(r["verdict"] in ("alerted", "rejected")
+                                  and r["reason"] for r in drows), drows[:2])
     if os.path.exists(LATENCY_PATH):
         with open(LATENCY_PATH, encoding="utf-8") as fh:
             lines = fh.read().strip().splitlines()

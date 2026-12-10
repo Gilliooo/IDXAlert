@@ -10,10 +10,21 @@ python test_options.py     || goto :fail
 python test_window.py      || goto :fail
 python test_tray.py        || goto :fail
 python test_filters.py     || goto :fail
+python test_selfheal.py    || goto :fail
+python test_position.py    || goto :fail
+python test_dash.py        || goto :fail
+python test_dashwindow.py  || goto :fail
+python test_portable.py    || goto :fail
+python test_cat.py         || goto :fail
+python test_store.py       || goto :fail
+python test_heartbeat.py   || goto :fail
+rem test_own.py reads the fixture PDFs, so pypdf must be there first
+python -m pip install --quiet pypdf || goto :fail
+python test_own.py         || goto :fail
 echo.
 
 echo Installing build dependencies...
-python -m pip install --quiet --upgrade pystray pillow pyinstaller || goto :fail
+python -m pip install --quiet --upgrade pystray pillow pyinstaller pypdf || goto :fail
 
 echo Building IDXAlert3.exe ...
 python -m PyInstaller --noconfirm --clean ^
@@ -28,6 +39,12 @@ python -m PyInstaller --noconfirm --clean ^
   --hidden-import idx3lat ^
   --hidden-import idx3popup ^
   --hidden-import idx3options ^
+  --hidden-import idx3dash ^
+  --hidden-import idx3dashwindow ^
+  --hidden-import idx3cat ^
+  --hidden-import idx3hb ^
+  --hidden-import idx3own ^
+  --collect-submodules pypdf ^
   --hidden-import idx3startup ^
   idx3tray.py || goto :fail
 

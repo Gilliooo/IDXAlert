@@ -69,6 +69,15 @@ def main():
           any("BEFORE" in p for p in bad(prewarm_lead=1.0, burst_lead=3.0)))
     check("a page smaller than a batch is rejected",
           any("part of a batch" in p for p in bad(page_size=10)))
+    check("an unknown popup position is rejected",
+          any("position" in p for p in bad(position="centre")))
+    legacy = copy.deepcopy(base)
+    legacy["channels"]["popup"].pop("position")
+    check("an old config without a position reads as bottom-right",
+          O.read_values(legacy)["position"] == "bottom-right")
+    moved = O.apply_values(copy.deepcopy(base), dict(v, position="top-left"))
+    check("the chosen corner is saved",
+          moved["channels"]["popup"]["position"] == "top-left")
     check("a malformed time is rejected",
           any("07:00" in p for p in bad(start="7am")))
     check("no days selected is rejected", any("day" in p for p in bad(days=[])))

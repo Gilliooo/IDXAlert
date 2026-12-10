@@ -492,16 +492,30 @@ class Fetcher:
         self.last_ms = None
         self.last_bytes = 0
 
+        self._timeout = timeout
+        self._allow = allow
+        self._prefer = prefer
+        self._build(prefer)
+
+    def _build(self, prefer):
+        timeout = self._timeout
         candidates = [KeepAliveClient(timeout), UrllibClient(timeout + 3),
                       CurlClient(timeout + 8), CurlCffiClient(timeout + 8)]
-        if allow:
-            allow = set(allow)
+        if self._allow:
+            allow = set(self._allow)
             candidates = [c for c in candidates if c.name in allow] or candidates
         self.health = [Health(c) for c in candidates]
         self.by_name = {h.name: h for h in self.health}
         if prefer and prefer in self.by_name:
             # A remembered winner starts with a small head start, not immunity.
             self.by_name[prefer].ok = 1
+
+    def reset(self):
+        """Throw away every socket and scoreboard and start clean. Used after a
+        block or outage so no stale connection or cooldown outlives the cause.
+        The clock-skew estimate and the last winning client are kept."""
+        self.close()
+        self._build(self.last_client or self._prefer)
 
     def prewarm(self):
         """Open/refresh sockets ahead of a boundary. Only the keep-alive client

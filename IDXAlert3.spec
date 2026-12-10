@@ -1,8 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_submodules
 
-hiddenimports = ['pystray._win32', 'idx3', 'idx3net', 'idx3sched', 'idx3lat', 'idx3popup', 'idx3options', 'idx3startup']
+hiddenimports = ['pystray._win32', 'idx3', 'idx3net', 'idx3sched', 'idx3lat', 'idx3popup', 'idx3options', 'idx3dash', 'idx3dashwindow', 'idx3startup', 'idx3cat', 'idx3hb', 'idx3own']
 hiddenimports += collect_submodules('tkinter')
+# optional, imported late by idx3own.pdf_text, so PyInstaller cannot see it
+hiddenimports += collect_submodules('pypdf')
 
 
 a = Analysis(
