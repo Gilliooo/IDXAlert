@@ -65,6 +65,20 @@ def close_live():
             pass
 
 
+POSITIONS = ("top-left", "top-right", "bottom-left", "bottom-right")
+DEFAULT_POSITION = "bottom-right"
+
+
+def anchor(position, sw, sh, w, h):
+    """Top-left pixel for a w x h popup. The bottom edge keeps 72px clear for
+    the taskbar. Unknown names fall back to the default corner."""
+    if position not in POSITIONS:
+        position = DEFAULT_POSITION
+    x = sw - w - 24 if position.endswith("right") else 24
+    y = 24 if position.startswith("top") else sh - h - 72
+    return max(0, x), max(0, y)
+
+
 def show(items, opts=None):
     """Draw (or merge into) the popup. Raises if tkinter cannot start."""
     opts = opts or {}
@@ -279,7 +293,8 @@ def show(items, opts=None):
                 w.update_idletasks()
                 H = w.winfo_reqheight()
                 sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
-                w.geometry("%dx%d+%d+%d" % (W, H, sw - W - 24, sh - H - 72))
+                w.geometry("%dx%d+%d+%d"
+                           % ((W, H) + anchor(opts.get("position"), sw, sh, W, H)))
                 canvas.update_idletasks()      # after layout settles
                 canvas.yview_moveto(0)         # newest at the top
 

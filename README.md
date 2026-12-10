@@ -66,6 +66,7 @@ beside itself.
 ## 2. Right-click the icon
 
 ```
+Dashboard            <- double-click opens this
 Check now
 Status
 Verify feed          <- run this once
@@ -83,6 +84,13 @@ Open IDX page
 ─────────────────────
 Quit
 ```
+
+**Dashboard** has two tabs. *Alerts* lists what matched your filters; tick
+*Show everything* to see what was rejected and why (`watchlist:BBCA`,
+`not in watchlist`, `excluded:rups`). Search, ticker and period filters (Today, This week, This month, This year, All), click a
+heading to sort, double-click a row to open its PDF. *Status* shows the active
+client, cooldowns, last error and the next retry. Rejected rows are kept in
+`disclosures.csv` (capped at 20,000 rows; `log_retention_days` applies).
 
 **Verify feed** should say it is reading the newest page. That is the one check
 that proves it is on live data.
@@ -135,6 +143,10 @@ instantly, no restart.
 | 🔵 Blue | Feed looks stale. Right-click, Verify feed. |
 | 🔴 Red | Last check failed. Right-click, Status. |
 
+Blue only shows while the market is open (`stale_feed_hours`, default
+Mon-Fri 09:00-16:30). IDX publishes nothing overnight or at weekends, so an old
+newest item then is normal and the icon stays green.
+
 Blue is the one worth knowing. It means the app is working normally but the
 newest thing in the feed is suspiciously old, which is what a wrong page or a
 changed API looks like from the inside and has no other symptom.
@@ -156,7 +168,7 @@ stacking up as separate windows.
 |---|---|
 | No alerts | Filters too tight. Empty both boxes, confirm alerts start, then add back one at a time. |
 | Too many | Tick the four boxes. Narrow your ticker list. |
-| Red icon | Usually a VPN. IDX refuses traffic from data centres and some VPNs look like one. |
+| Red icon | Usually a VPN, or IDX blocking you (HTTP 403). The app rebuilds its connections and retries by itself: 150 s after a block, doubling to 600 s; 10-60 s after a network outage. No restart needed. |
 | Double alerts | Two copies running. Quit both, start one. |
 | Nothing on launch | Already running. Check the tray first. |
 
@@ -280,7 +292,7 @@ Verified directly: the old context negotiated `None`, the fixed one negotiates
 
 # Testing
 
-Seven suites, 160+ checks. None need a network or a display.
+Ten suites, 220+ checks. None need a network or a display.
 
 ```
 python idx3.py --selftest    parser, filters, scheduler, pagination, freshness,
@@ -291,6 +303,10 @@ python test_options.py       config <-> form round trip and validation
 python test_window.py        the whole Options window built against a fake toolkit
 python test_tray.py          tray wiring against a fake pystray
 python test_filters.py       Options form -> config.json -> engine -> popup
+python test_selfheal.py      backoff, rebuild, wake-from-sleep, watchdog, stale window
+python test_position.py      popup corner arithmetic
+python test_dash.py          disclosures.csv, reasons, filters, sorting
+python test_dashwindow.py    the dashboard built against a fake toolkit
 ```
 
 or `test_all.bat`.
@@ -328,6 +344,8 @@ whole chain with real filing titles and asserts on what reaches the dispatcher.
 | `idx3popup.py` | the stacking desktop popup |
 | `idx3tray.py` | tray app; a face over the engine, owns no timing |
 | `idx3options.py` | settings window; the mapping half is pure and testable |
+| `idx3dash.py` | dashboard data: disclosures.csv, filters, sorting, status rows (no Tk) |
+| `idx3dashwindow.py` | the dashboard window |
 | `idx3startup.py` | run-at-login via the per-user Run key |
 | `config.example.json` | copy to `config.json`, or let the app write its own |
 

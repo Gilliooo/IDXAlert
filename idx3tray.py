@@ -27,6 +27,7 @@ import queue
 import sys
 import threading
 import time
+import traceback
 import webbrowser
 
 try:
@@ -36,6 +37,7 @@ except ImportError:
     sys.exit("Missing dependencies. Run:  pip install pystray pillow")
 
 import idx3
+import idx3dashwindow
 import idx3options
 import idx3popup
 import idx3startup
@@ -150,14 +152,24 @@ def pump(icon):
         refresh_icon(icon)
 
 
+RESTART_DELAY = 5.0
+
+
 def engine(icon):
+    """Run the engine; if it dies for any reason but a requested stop, say why
+    and start it again. A watcher that stopped silently looked healthy in the
+    tray and needed a manual restart."""
     w = state["watcher"]
-    try:
-        w.run()
-    except Exception as exc:
-        idx3.log("engine stopped: %s" % exc)
-        w.last_error = str(exc)[:200]
-        refresh_icon(icon)
+    while True:
+        try:
+            w.run()
+        except Exception as exc:
+            idx3.log("engine crashed: %s" % traceback.format_exc())
+            w.last_error = str(exc)[:200]
+            refresh_icon(icon)
+        if w.stop.wait(RESTART_DELAY):
+            return
+        idx3.log("restarting engine")
 
 
 # ------------------------------------------------------------------ menu items
@@ -251,6 +263,32 @@ def do_options(icon, _item):
     threading.Thread(target=run, daemon=True).start()
 
 
+def dashboard_actions(icon):
+    """The tray menu as {label: callable}, for the dashboard's Actions tab."""
+    return {
+        "Check now": lambda: do_check(icon, None),
+        "Pause / Resume": lambda: do_pause(icon, None),
+        "Verify feed": lambda: do_verify(icon, None),
+        "Send test notification": lambda: do_test(icon, None),
+        "Options...": lambda: do_options(icon, None),
+        "Open today's log": lambda: do_open_log(icon, None),
+        "Open latency.csv": lambda: do_open_latency(icon, None),
+        "Open folder": lambda: do_open(None)(icon, None),
+        "Open IDX page": lambda: do_site(icon, None),
+    }
+
+
+def do_dashboard(icon, _item):
+    """Same threading rule as Options: Tk wants its own thread and mainloop."""
+    def run():
+        try:
+            idx3dashwindow.open_window(lambda: state["watcher"],
+                                       dashboard_actions(icon))
+        except Exception as exc:
+            idx3.log("Dashboard window failed: %s" % exc)
+    threading.Thread(target=run, daemon=True).start()
+
+
 def do_open_log(_icon, _item):
     try:
         target = idx3.current_log_path()
@@ -295,7 +333,8 @@ def do_quit(icon, _item):
 
 def build_menu():
     return pystray.Menu(
-        pystray.MenuItem("Check now", do_check, default=True),
+        pystray.MenuItem("Dashboard", do_dashboard, default=True),
+        pystray.MenuItem("Check now", do_check),
         pystray.MenuItem("Status", do_status),
         pystray.MenuItem("Verify feed", do_verify),
         pystray.MenuItem("Send test notification", do_test),

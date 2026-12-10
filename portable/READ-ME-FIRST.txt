@@ -1,0 +1,50 @@
+IDXAlert - Indonesia Stock Exchange disclosure alerts
+=====================================================
+
+TO RUN
+    Double-click  IDXAlert3.exe
+
+    Nothing to install, no admin rights. Settings, history and logs are
+    written right here, next to the exe - so this whole folder is the app.
+    Move the folder, move the app; copy it, copy the app.
+
+
+FOUR THINGS THAT SURPRISE PEOPLE
+--------------------------------
+
+1. NO TRAY ICON? Look under the ^ chevron in the tray first.
+   Windows 11 hides new tray icons there by default. Drag it out to pin it.
+
+2. THE FIRST RUN IS QUIET ON PURPOSE.
+   What IDX has already posted is recorded and NOT alerted, so you do not
+   get a page of old filings at startup. Alerts begin with the next
+   disclosure published after you start it. The recorded ones are visible in
+   the dashboard under "Show everything".
+
+3. IT DOES NOT START WITH WINDOWS UNTIL YOU SAY SO.
+   The portable copy ships with autostart off, so it never writes to the
+   registry behind your back. If you want it: tray icon > Options >
+   Schedule > Start automatically, once the folder is where it will stay.
+   If you move the folder later, switch that off and on again.
+
+4. DOUBLE-CLICK THE TRAY ICON for the dashboard: every disclosure seen, what
+   your filters rejected and why, and the live health of the connection.
+   Right-click > Options to set your watchlist and where the popup appears.
+
+
+IF IT BLOCKS OR GOES RED
+------------------------
+IDX sometimes refuses traffic (HTTP 403), and VPNs often look like a data
+centre to it. The app waits, rebuilds its connections and retries by itself;
+there is no need to restart it. Dashboard > Status shows what it is doing.
+
+
+WINDOWS SMARTSCREEN
+-------------------
+The exe is not signed. SmartScreen warns once: "More info" > "Run anyway".
+
+
+ONE COPY ONLY
+-------------
+Do not run two copies against the same folder, or two folders at once on one
+PC: that doubles the request rate and every alert appears twice.

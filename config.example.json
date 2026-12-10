@@ -16,6 +16,18 @@
   "index_from": 0,
   "_comment_freshness": "The feed's newest item should never be old during trading hours. If it is, something upstream changed (pagination, sort, a filter) and alerts are silently stale. Warn rather than fail quietly. 0 disables.",
   "stale_feed_warn_minutes": 90,
+  "_comment_stale_hours": "The stale-feed warning (blue icon) only applies inside this window. IDX publishes nothing overnight or at weekends, so an old newest item then is normal, not a fault.",
+  "stale_feed_hours": {
+    "start": "09:00",
+    "end": "16:30",
+    "days": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ]
+  },
   "_comment_clients": "Tried in health order, fastest first. A 403 cools that client and falls through to the next one within the same tick, so a block costs milliseconds, not an alert. curl_cffi is optional (pip install curl_cffi).",
   "clients": [
     "keepalive",
@@ -50,7 +62,8 @@
     "popup": {
       "enabled": true,
       "duration_seconds": 0,
-      "max_visible": 3
+      "max_visible": 3,
+      "position": "bottom-right"
     },
     "telegram": {
       "enabled": false,

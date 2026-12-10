@@ -21,6 +21,7 @@ import re
 import time
 
 import idx3
+import idx3popup
 import idx3sched
 import idx3startup
 
@@ -96,6 +97,8 @@ def read_values(cfg):
         "popup_on": bool(pop.get("enabled", True)),
         "duration": int(pop.get("duration_seconds", 0)),
         "max_visible": int(pop.get("max_visible", 3)),
+        "position": (pop.get("position") if pop.get("position") in idx3popup.POSITIONS
+                     else idx3popup.DEFAULT_POSITION),
 
         "burst_interval": float(poll.get("burst_interval_seconds", 1.0)),
         "burst_window": float(poll.get("burst_window_seconds", 90.0)),
@@ -200,6 +203,9 @@ def validate(v):
         bad.append("Enable at least one HTTP client")
     if not 0 <= int(v["max_visible"]) <= 20:
         bad.append("Rows on screen must be between 0 and 20")
+    if v.get("position") not in idx3popup.POSITIONS:
+        bad.append("Popup position must be one of: "
+                   + ", ".join(idx3popup.POSITIONS))
     if not 0 <= int(v["duration"]) <= 300:
         bad.append("Seconds on screen must be between 0 and 300")
 
@@ -236,6 +242,7 @@ def apply_values(cfg, v):
     pop["enabled"] = bool(v["popup_on"])
     pop["duration_seconds"] = int(v["duration"])
     pop["max_visible"] = int(v["max_visible"])
+    pop["position"] = v["position"]
 
     poll = cfg.setdefault("poll", {})
     poll["burst_interval_seconds"] = float(v["burst_interval"])
@@ -462,12 +469,17 @@ def open_window(config_path, on_saved=None, on_test=None, on_verify=None):
         ttk.Spinbox(p, from_=1, to=20, textvariable=V["max_visible"]),
         "more than this and the list scrolls; new alerts merge into the window "
         "already open")
+    V["position"] = tk.StringVar(master=root, value=v["position"])
+    row(p, 5, "Screen position",
+        ttk.Combobox(p, textvariable=V["position"], state="readonly",
+                     values=idx3popup.POSITIONS),
+        "which corner the popup opens in; applies to the next alert")
     ttk.Label(p, text=("IDXAlert draws this popup itself. Windows toasts and "
                        "tray balloons can be silenced by Do Not Disturb and by "
                        "per-app notification settings, and when they are, "
                        "nothing appears and nothing reports a problem."),
               foreground=MUTED, font=("Segoe UI", 8), wraplength=430).grid(
-                  row=5, column=0, columnspan=2, sticky="w", pady=(14, 0))
+                  row=7, column=0, columnspan=2, sticky="w", pady=(14, 0))
     if on_test:
         ttk.Button(p, text="Send test alert", command=on_test).grid(
             row=6, column=1, sticky="e", pady=(14, 0))
